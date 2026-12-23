@@ -334,7 +334,40 @@ See [gearshift-buttons.md](gearshift-buttons.md) for wiring, pairing, hardware
 suggestions and troubleshooting.
 
 ## Web UI
-Open `http://<bridge-ip>:8080` for status and gear shifting.
+Open `http://<bridge-ip>:8080` for status, gear shifting and ride control.
+The dashboard also has a **Power Off Pi** button that shuts the host down
+without an SSH session.
+
+### Power off from the web UI
+The bridge runs as an unprivileged user and calls:
+
+```bash
+sudo -n /sbin/shutdown -h now
+```
+
+`sudo -n` never prompts for a password, so the service user needs a scoped
+sudoers rule that allows exactly this command. Create it as root, replacing
+`dietpi` with the user that runs the bridge service (the generated systemd
+unit uses `dietpi`):
+
+```bash
+sudo tee /etc/sudoers.d/daum-bridge-shutdown >/dev/null <<'EOF'
+dietpi ALL=(root) NOPASSWD: /sbin/shutdown -h now, /usr/sbin/shutdown -h now
+EOF
+sudo chmod 0440 /etc/sudoers.d/daum-bridge-shutdown
+sudo visudo -cf /etc/sudoers.d/daum-bridge-shutdown
+```
+
+Do **not** use a blanket `NOPASSWD: ALL` rule: the web UI listens on
+`0.0.0.0` without authentication, so anyone who can reach port 8080 could
+power off the machine. If the button cannot shut down, the dashboard shows
+the sudo error; check that the username in the rule matches the service user
+and that `/sbin/shutdown` exists.
+
+The generated systemd unit deliberately leaves `NoNewPrivileges` unset and
+does not restrict `CapabilityBoundingSet`: both settings prevent the setuid
+`sudo` binary from working, which would make the power-off button fail with
+`Operation not permitted`.
 
 ## Notes
 - BLE FTMS peripheral requires BlueZ on Linux. See [overview.md](overview.md) for details.

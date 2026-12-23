@@ -23,10 +23,7 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=${EXEC_PATH} run daum-bridge run --config ${WORKDIR}/config.yaml
 Restart=always
 RestartSec=5
-NoNewPrivileges=true
 ReadWritePaths=${WORKDIR}
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK AF_INET AF_INET6
 MemoryMax=256M
 CPUQuota=50%

@@ -113,6 +113,51 @@ def test_set_target_watt(client):
     assert resp.status_code == 200
 
 
+def test_system_shutdown_endpoint_success(client, monkeypatch):
+    calls = []
+
+    def fake_shutdown():
+        calls.append(True)
+        return {
+            "ok": True,
+            "error": None,
+            "command": "/usr/bin/sudo -n /sbin/shutdown -h now",
+        }
+
+    monkeypatch.setattr("daum_bridge.power.shutdown_system", fake_shutdown)
+
+    resp = client.post("/api/system/shutdown")
+
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert calls == [True]
+
+
+def test_system_shutdown_endpoint_failure(client, monkeypatch):
+    monkeypatch.setattr(
+        "daum_bridge.power.shutdown_system",
+        lambda: {
+            "ok": False,
+            "error": "sudo refused the shutdown without a password.",
+            "command": "/usr/bin/sudo -n /sbin/shutdown -h now",
+        },
+    )
+
+    resp = client.post("/api/system/shutdown")
+
+    assert resp.status_code == 500
+    data = resp.json()
+    assert data["ok"] is False
+    assert "sudo refused" in data["error"]
+
+
+def test_index_has_shutdown_button(client):
+    body = client.get("/").text
+    assert 'id="shutdownBtn"' in body
+    assert "/api/system/shutdown" in body
+    assert "Power Off Pi" in body
+
+
 def test_api_strava_status():
     cfg = Config()
     cfg.strava.token_file = "daum-bridge-test-missing-tokens.json"

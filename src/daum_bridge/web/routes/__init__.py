@@ -9,7 +9,7 @@ touches one small module instead of a 600-line function, and a reader can find
 
 from __future__ import annotations
 
-from . import config, control, integrations, pages, rides, state
+from . import config, control, integrations, pages, power, rides, state
 
 
 def register_routes(app, bridge, templates) -> None:
@@ -24,4 +24,5 @@ def register_routes(app, bridge, templates) -> None:
     rides.register(app, bridge)
     integrations.register(app, bridge)
     control.register(app, bridge)
+    power.register(app, bridge)
     config.register(app)

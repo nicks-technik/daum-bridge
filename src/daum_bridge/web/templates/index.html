@@ -55,6 +55,7 @@
             <button onclick="reconnectSerial()" style="padding: 6px 12px; background: #334155; color: white; border: none; border-radius: 6px; cursor: pointer;">Reconnect Serial</button>
             <button id="finishRideBtn" onclick="finishRide()" style="padding: 6px 12px; background: #16a34a; color: white; border: none; border-radius: 6px; cursor: pointer;">Finish Ride &amp; Save TCX</button>
             <button id="resumeRideBtn" onclick="resumeRide()" style="display: none; padding: 6px 12px; background: #f59e0b; color: #0f172a; border: none; border-radius: 6px; cursor: pointer;">Resume Recording</button>
+            <button id="shutdownBtn" onclick="shutdownPi()" title="Shut down the Raspberry Pi" style="padding: 6px 12px; background: #b91c1c; color: white; border: none; border-radius: 6px; cursor: pointer;">⏻ Power Off Pi</button>
             <span id="rideStatus" style="color: #94a3b8; font-size: 13px;"></span>
             <span id="uptime" style="color: #94a3b8; font-size: 13px;"></span>
         </div>
@@ -489,6 +490,29 @@
                 }
             } catch(e) {
                 showToast('Error: ' + e, 'error');
+            }
+        }
+
+        async function shutdownPi() {
+            if (!confirm('Power off the Raspberry Pi now? The bridge will stop and you will need to power-cycle the Pi to start it again.')) {
+                return;
+            }
+            const btn = document.getElementById('shutdownBtn');
+            btn.disabled = true;
+            btn.textContent = 'Shutting down…';
+            try {
+                const res = await fetch('/api/system/shutdown', {method: 'POST'});
+                const data = await res.json();
+                if (data.ok) {
+                    showToast('Raspberry Pi is shutting down…', 'success');
+                } else {
+                    btn.disabled = false;
+                    btn.textContent = '⏻ Power Off Pi';
+                    showToast('Shutdown failed: ' + (data.error || 'unknown'), 'error');
+                }
+            } catch(e) {
+                // The network drops as the Pi powers off.
+                showToast('Shutdown requested — connection closed', 'info');
             }
         }
     </script>
