@@ -287,6 +287,26 @@ def test_implausible_environment_values_are_ignored():
     assert b._sim_cw is None
 
 
+def test_sim_power_is_slew_limited():
+    from daum_bridge.bridge import SIM_MAX_STEP_W
+
+    b = DaumBridge(Config())
+    b.protocol = Mock()
+    b.protocol._address_found = True
+    b.state.cadence = 80.0
+    b.state.speed = 30.0
+    b.set_grade_percent(0.0)
+    start = b._sim_watt
+
+    # A phantom 64 km/h frame (the old framing bug) must not slam the brake:
+    # the target may only move by one step per update.
+    b.state.speed = 64.0
+    b._apply_sim_power()
+
+    assert b._sim_watt <= start + SIM_MAX_STEP_W
+    assert b._sim_watt >= start - SIM_MAX_STEP_W
+
+
 def test_set_grade_percent_falls_back_to_gear_when_sim_disabled():
     cfg = Config()
     cfg.sim.enabled = False

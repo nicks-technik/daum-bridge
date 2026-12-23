@@ -34,6 +34,13 @@ from .serial.port import auto_detect_daum_port, open_serial
 
 log = logging.getLogger(__name__)
 
+#: Smoothing factor for the cockpit's integer speed in simulation mode. Drag
+#: grows with the cube of speed, so a single 1 km/h step can swing the target
+#: by tens of watts; an exponential moving average keeps the brake calm.
+SIM_SPEED_ALPHA = 0.35
+#: Maximum change of the simulated target per update. One misread frame could
+#: otherwise slam the brake from ~25 W to several hundred watts in one poll.
+SIM_MAX_STEP_W = 50
 
 
 class DaumBridge:
@@ -94,6 +101,7 @@ class DaumBridge:
         self._sim_wind_mps = 0.0
         self._sim_crr: Optional[float] = None
         self._sim_cw: Optional[float] = None
+        self._sim_speed_smoothed = 0.0
         self._virtual_shifting_enabled = True
         #: True once the cockpit has been put back into manual program 0 with
         #: gear mode active (program 0 + ``set_Gear``). That is what makes the
@@ -846,9 +854,17 @@ class DaumBridge:
         # At standstill there is nothing to simulate and sending set_Watt would
         # leave the cockpit in watt mode while the rider is not pedalling.
         if self.state.cadence <= 0:
+            self._sim_speed_smoothed = 0.0
             return
+        # Drag grows with the cube of speed, so smooth the cockpit's integer
+        # speed before it feeds the model.
+        speed = max(0.0, as_float(self.state.speed))
+        if self._sim_speed_smoothed <= 0.0:
+            self._sim_speed_smoothed = speed
+        else:
+            self._sim_speed_smoothed += SIM_SPEED_ALPHA * (speed - self._sim_speed_smoothed)
         watts = sim.simulated_power(
-            self.state.speed,
+            self._sim_speed_smoothed,
             self._target_grade_pct or 0.0,
             rider_mass_kg=getattr(sim_cfg, "rider_mass_kg", 80.0),
             bike_mass_kg=getattr(sim_cfg, "bike_mass_kg", 9.0),
@@ -859,6 +875,13 @@ class DaumBridge:
         )
         watts *= max(0.0, as_float(getattr(sim_cfg, "power_scale", 1.0), 1.0))
         target = sim.clamp_power(watts)
+        # Slew-limit the brake so a single odd frame cannot slam it from ~25 W
+        # to several hundred watts and back within one poll.
+        if self._sim_watt > 0:
+            target = max(
+                self._sim_watt - SIM_MAX_STEP_W,
+                min(self._sim_watt + SIM_MAX_STEP_W, target),
+            )
         if abs(target - self._sim_watt) < 5 and time.time() - self._last_sim_apply < 2.0:
             return
         if not (self.protocol and getattr(self.protocol, "_address_found", False)):
