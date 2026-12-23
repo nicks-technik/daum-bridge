@@ -96,7 +96,7 @@ class RideRecorder:
 
         power = max(0.0, as_float(getattr(state, "power", 0)))
         if power > 0 and 0 < dt < 5:
-            # Watts x seconds / 3600 -> watt-hours; the ride dict calls it kJ.
+            # Watts x seconds / 3600 -> watt-hours; build_ride converts to kJ.
             self.work += power * dt / 3600.0
         self.last_power_time = now
         self.max_power = max(self.max_power, power)
@@ -119,25 +119,30 @@ class RideRecorder:
         self.record_sample(state, now, power, cadence, heart_rate)
 
     def update_distance(self, state, dt: float) -> float:
-        """Track distance in km from the cockpit odometer, else from speed.
+        """Track distance in km by integrating the reported speed.
 
-        The odometer has 0.1 km resolution, so only small forward deltas are
-        trusted; a larger jump means the cockpit was reset or a stale frame
-        arrived and would otherwise inflate the ride by hundreds of kilometres.
+        The cockpit odometer has only 0.1 km resolution and the cockpit timer
+        pauses while the bike is coasting, so speed is integrated instead. The
+        reported speed is accurate once the serial framing is correct. The
+        odometer is only a fallback when no speed is available, and then only a
+        small forward step is trusted so a cockpit reset cannot inflate the
+        ride.
         """
+        speed = as_float(getattr(state, "speed", 0))
+        if 0 < speed < 120 and 0 < dt < 60:
+            self.distance += speed * dt / 3600.0
+            total = as_float(getattr(state, "total_distance", 0))
+            if total > 0:
+                # Keep the reference in sync in case speed later drops out.
+                self.last_odometer = total
+            return self.distance
         total = as_float(getattr(state, "total_distance", 0))
         if total > 0:
-            if self.last_odometer is None:
-                self.last_odometer = total
-            else:
+            if self.last_odometer is not None:
                 delta = total - self.last_odometer
-                if 0 <= delta <= 2.0:
+                if 0 < delta <= 0.2:
                     self.distance += delta
-                self.last_odometer = total
-        else:
-            speed = as_float(getattr(state, "speed", 0))
-            if 0 < speed < 120 and 0 < dt < 60:
-                self.distance += speed * dt / 3600.0
+            self.last_odometer = total
         return self.distance
 
     def record_sample(self, state, now: float, power: float, cadence: float, heart_rate: float) -> None:
@@ -176,7 +181,7 @@ class RideRecorder:
             "end": now,
             "duration": max(0.0, now - start),
             "distance": round(self.distance, 2),
-            "work_kj": round(self.work, 2),
+            "work_kj": round(self.work * 3.6, 2),
             "avg_power": round(self.avg_power, 1),
             "max_power": round(self.max_power, 1),
             "avg_heart_rate": (

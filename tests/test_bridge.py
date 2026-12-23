@@ -3,6 +3,7 @@ from daum_bridge.config import Config
 from unittest.mock import Mock
 
 import json
+import pytest
 
 
 def test_bridge_init():
@@ -390,10 +391,14 @@ def test_ride_recording_and_persistence(tmp_path, monkeypatch):
 
     b._update_ride_stats()  # starts the ride, records the first sample
 
+    # Simulate 12 s of riding: 30 km/h * 12 s / 3600 = 0.1 km. Distance is
+    # integrated from the reported speed because the cockpit odometer is too
+    # coarse (0.1 km resolution).
+    b._recorder.last_power_time -= 12.0
     b.state.total_distance = 0.2
     b.state.power = 250
     b.state.heart_rate = 145
-    b._update_ride_stats()  # odometer advances by 0.1 km
+    b._update_ride_stats()
 
     b.state.connected = False
     b._update_ride_stats()  # ends and saves the ride
@@ -412,6 +417,26 @@ def test_ride_recording_and_persistence(tmp_path, monkeypatch):
     assert data["id"] == files[0].stem
     assert data["samples"][0]["power"] == 200
     assert data["samples"][0]["heart_rate"] == 140
+
+
+def test_work_kj_is_converted_from_watt_hours(tmp_path, monkeypatch):
+    """The ride summary reports kJ, not the watt-hours accumulated internally."""
+    monkeypatch.setenv("DAUM_RIDES_DIR", str(tmp_path))
+    b = DaumBridge(Config())
+    b.state.connected = True
+    b.state.power = 300
+    b.state.cadence = 90
+    b.state.speed = 30
+    b._update_ride_stats()  # starts the ride
+
+    b._recorder.last_power_time -= 4.0
+    b._update_ride_stats()
+    b.state.connected = False
+    b._update_ride_stats()
+
+    summary = b._ride_history[0]
+    # 300 W for 4 s = 0.333 Wh = 1.2 kJ.
+    assert summary["work_kj"] == pytest.approx(1.2, rel=1e-3)
 
 
 def test_finish_ride_without_ride_is_noop():
