@@ -2,8 +2,8 @@
 # Systemd service installation script for daum-bridge
 
 SERVICE_NAME="daum-bridge"
-USER="${USER:-pi}"
-GROUP="${GROUP:-pi}"
+USER="${USER:-$(id -un)}"
+GROUP="${GROUP:-$(id -gn)}"
 WORKDIR="$(pwd)"
 EXEC_PATH="$(which uv 2>/dev/null || echo /usr/local/bin/uv)"
 
@@ -27,7 +27,7 @@ NoNewPrivileges=true
 ReadWritePaths=${WORKDIR}
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
-RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK AF_INET AF_INET6
 MemoryMax=256M
 CPUQuota=50%
 
