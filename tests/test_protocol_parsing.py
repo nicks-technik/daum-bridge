@@ -37,7 +37,7 @@ def test_person_data_hr():
     proto._address_found = True
     proto._address = 0x01
     proto.state = DaumState()
-    frame = bytearray(15)
+    frame = bytearray(DaumProtocol.FRAME_LEN)
     frame[0] = 0xA2
     frame[1] = 0x01
     frame[6] = 145

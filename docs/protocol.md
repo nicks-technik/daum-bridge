@@ -73,6 +73,27 @@ cockpit shifts, web/CLI shifts and the simulated load all agree.
 - Parse power, cadence/rpm, speed, etc from response
 - Only frames whose second byte equals the discovered cockpit address are used
 
+## Run-data frame layout
+A `run_Data` response is 19 bytes: `40 <addr> <program> ... <checksum>`.
+`daumUSB.js` reads program (+2), power (+5, 5 W steps), rpm (+6), speed (+7)
+and gear (+16); it derives speed from rpm and never parses the odometer.
+Decoding captured frames against speed-integrated distance and moving time
+shows the remaining fields are little-endian 16-bit counters:
+
+| Offset | Width | Meaning |
+|--------|-------|---------|
+| +2     | 1     | program |
+| +5     | 1     | power, 5 W units (0 reported while not pedalling) |
+| +6     | 1     | cadence, rpm |
+| +7     | 1     | speed, km/h |
+| +8     | 2     | odometer, 0.1 km units (advances only while moving) |
+| +10    | 2     | elapsed seconds (cockpit timer; pauses at 0 rpm) |
+| +12    | 2     | pedal revolutions |
+| +16    | 1     | gear |
+
+Reading only the low byte of the odometer/elapsed fields made distance wrap
+every 25.5 km and the timer every 255 s.
+
 ## Bidirectional Control
 - **Read**: Poll `run_Data` for current values
 - **Write**: `set_Watt` for ERG target power, `set_Gear` for shifting, `set_Prog` for programs

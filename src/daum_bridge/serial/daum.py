@@ -65,11 +65,19 @@ class DaumProtocol:
             log.error("Serial write error: %s", e)
 
     def _read_available(self) -> bytes:
+        """Read whatever the port has ready and return it, unframed.
+
+        The receive buffer is owned by :meth:`parse` only. Adding the bytes
+        here as well used to duplicate every chunk (``c1 c1 c2 c2 ...``), so a
+        frame split across reads was framed against doubled bytes and the
+        parser reported shifted values such as ``cadence=64`` (the ``0x40``
+        opcode) or ``power=705 W``. Callers must pass the returned bytes to
+        :meth:`parse`.
+        """
         try:
             if hasattr(self.ser, "in_waiting") and self.ser.in_waiting:
                 data = self.ser.read(self.ser.in_waiting)
                 if data:
-                    self._buffer.extend(data)
                     if self.log_raw:
                         self._raw_log.append(data)
                         if len(self._raw_log) > 1000:
@@ -143,154 +151,149 @@ class DaumProtocol:
             return
         self._write(self.build_command(DaumCmd.SET_PROG, self._address, int(program)))
 
+    #: Every Daum response frame is 19 bytes. The last byte is a checksum (it is
+    #: *not* a delimiter), so framing must go by length, never by ``0x0a``.
+    FRAME_LEN = 19
+    #: Receive-buffer cap. A desynchronised stream must never grow without
+    #: bound; keep just enough tail for one incomplete frame.
+    MAX_BUFFER = 256
+
+    def _set_address(self, addr: int) -> None:
+        """Record the cockpit address discovered during the handshake."""
+        self._address = addr
+        self._address_found = True
+        self.state.cockpit_address = addr
+        self.state.connected = True
+        log.info("Found Daum cockpit address: 0x%02X", addr)
+
     def parse(self, data: bytes) -> bool:
+        """Feed raw serial bytes into the fixed-length frame parser.
+
+        Daum responses are 19-byte frames that start with an opcode and the
+        cockpit address. The previous implementation consumed 25 bytes per
+        run-data frame, so the buffer drifted out of alignment and eventually
+        read the opcode ``0x40`` (decimal 64) as cadence/speed. That phantom
+        64 km/h drove the simulated brake to ~800 W, and the next (correct)
+        frame dropped it back to ~25 W. Framing by length with a header resync
+        removes that failure mode.
+        """
         if not data:
             return False
         if self.log_raw:
             log.debug("RX: %s", data.hex())
         self._buffer.extend(data)
-        states = list(self._buffer)
-        n = len(states)
-        i = 0
-        consumed = 0
-        while i < n:
-            b = states[i]
-            # Address discovery - old style A1 + addr or new style 0x11 + addr
-            if not self._address_found and i + 1 < n:
-                if b == 0xA1:
-                    addr = states[i + 1]
-                    self._address = addr
-                    self._address_found = True
-                    self.state.cockpit_address = addr
-                    self.state.connected = True
-                    log.info("Found Daum cockpit address: 0x%02X", addr)
-                    consumed = max(consumed, i + 2)
-                    i += 2
-                    continue
-                if b == 0x11:
-                    addr = states[i + 1]
-                    self._address = addr
-                    self._address_found = True
-                    self.state.cockpit_address = addr
-                    self.state.connected = True
-                    log.info("Found Daum cockpit address: 0x%02X", addr)
-                    consumed = max(consumed, i + 2)
-                    i += 2
-                    continue
-            # Person data (A2 old or 0x74 new)
-            if self._address_found and self._address is not None and i + 2 < n:
-                if b == 0xA2 and states[i + 1] == self._address:
-                    idx = i
-                    if not self.ignore_heart_rate:
-                        for off in [5, 6, 7, 8, 9, 4, 10]:
-                            if idx + off < n:
-                                hr = states[idx + off]
-                                if isinstance(hr, int) and 40 <= hr <= 220:
-                                    self.state.heart_rate = int(hr)
-                                    break
-                    consumed = max(consumed, i + 12)
-                    i += 1
-                    continue
-                if b == 0x74 and states[i + 1] == self._address:
-                    idx = i
-                    if not self.ignore_heart_rate:
-                        for off in [5, 6, 7, 8, 9, 4, 10, 3]:
-                            if idx + off < n:
-                                hr = states[idx + off]
-                                if isinstance(hr, int) and 40 <= hr <= 220:
-                                    self.state.heart_rate = int(hr)
-                                    break
-                    consumed = max(consumed, i + 12)
-                    i += 1
-                    continue
-            # run_data (A4 old or 0x40 new)
-            if self._address_found and self._address is not None and i + 2 < n:
-                if b == 0xA4 and states[i + 1] == self._address and states[i + 2] == 0:
-                    idx = i
-                    try:
-                        if idx + 6 < n:
-                            rpm = states[idx + 6]
-                            if isinstance(rpm, int) and 0 <= rpm <= 200:
-                                self.state.cadence = float(rpm)
-                        if idx + 5 < n:
-                            power_raw = states[idx + 5]
-                            if isinstance(power_raw, int):
-                                if self.state.cadence == 0 or power_raw == 0:
-                                    self.state.power = 0.0
-                                else:
-                                    self.state.power = float(power_raw) * 5.0
-                        if idx + 16 < n:
-                            gear = states[idx + 16]
-                            if isinstance(gear, int) and 1 <= gear <= 28:
-                                self.state.gear = gear
-                        if idx + 7 < n:
-                            spd = states[idx + 7]
-                            if isinstance(spd, int) and 0 <= spd <= 150:
-                                self.state.speed = float(spd)
-                        if idx + 10 < n:
-                            dist = states[idx + 10]
-                            if isinstance(dist, int) and 0 <= dist <= 9999:
-                                self.state.total_distance = float(dist) / 10.0
-                        if idx + 12 < n:
-                            t = states[idx + 12]
-                            if isinstance(t, int) and 0 <= t <= 9999:
-                                self.state.elapsed_time = int(t)
-                        if idx + 2 < n:
-                            program = states[idx + 2]
-                            if isinstance(program, int):
-                                self.state.program = program
-                        self.state.connected = True
-                        self._last_data_time = time.time()
-                    except Exception as ex:
-                        log.debug("Error extracting run data: %s", ex)
-                    consumed = max(consumed, i + 20)
-                    i += 1
-                    continue
-                if b == 0x40 and states[i + 1] == self._address and states[i + 2] == 0:
-                    idx = i
-                    try:
-                        if idx + 6 < n:
-                            rpm = states[idx + 6]
-                            if isinstance(rpm, int) and 0 <= rpm <= 200:
-                                self.state.cadence = float(rpm)
-                        if idx + 5 < n:
-                            power_raw = states[idx + 5]
-                            if isinstance(power_raw, int):
-                                if self.state.cadence == 0 or power_raw == 0:
-                                    self.state.power = 0.0
-                                else:
-                                    self.state.power = float(power_raw) * 5.0
-                        if idx + 16 < n:
-                            gear = states[idx + 16]
-                            if isinstance(gear, int) and 1 <= gear <= 28:
-                                self.state.gear = gear
-                        if idx + 7 < n:
-                            spd = states[idx + 7]
-                            if isinstance(spd, int) and 0 <= spd <= 150:
-                                self.state.speed = float(spd)
-                        if idx + 10 < n:
-                            dist = states[idx + 10]
-                            if isinstance(dist, int) and 0 <= dist <= 9999:
-                                self.state.total_distance = float(dist) / 10.0
-                        if idx + 12 < n:
-                            t = states[idx + 12]
-                            if isinstance(t, int) and 0 <= t <= 9999:
-                                self.state.elapsed_time = int(t)
-                        if idx + 2 < n:
-                            program = states[idx + 2]
-                            if isinstance(program, int):
-                                self.state.program = program
-                        self.state.connected = True
-                        self._last_data_time = time.time()
-                    except Exception as ex:
-                        log.debug("Error extracting run data: %s", ex)
-                    consumed = max(consumed, i + 25)
-                    i += 1
-                    continue
-            i += 1
-        if consumed > 0 and consumed <= len(self._buffer):
+        consumed = self._consume_frames()
+        if consumed:
             del self._buffer[:consumed]
-        elif consumed == 0 and len(self._buffer) > 512:
-            self._buffer.clear()
+        if len(self._buffer) > self.MAX_BUFFER:
+            log.debug("Serial buffer overflow (%d bytes), resyncing", len(self._buffer))
+            self._buffer = self._buffer[-self.FRAME_LEN:]
         self._last_data_time = time.time()
         return self._address_found
+
+    def _consume_frames(self) -> int:
+        """Consume complete frames from the buffer and return bytes used.
+
+        Stops early when only a partial frame is available so the next serial
+        read can complete it. On an unknown byte it drops exactly one byte and
+        scans for the next valid header, which recovers from noise or a single
+        lost byte without ever misreading a data byte as cadence or speed.
+        """
+        buf = self._buffer
+        n = len(buf)
+        i = 0
+        at_boundary = True
+        while i < n:
+            b = buf[i]
+            if not self._address_found:
+                if b in (0xA1, 0x11):
+                    if i + 2 > n:
+                        break  # wait for the address byte
+                    self._set_address(buf[i + 1])
+                    i += 2
+                    at_boundary = True
+                    continue
+                i += 1
+                at_boundary = False
+                continue
+            addr = self._address
+            if i + 3 > n:
+                break
+            is_run = b in (0xA4, 0x40) and buf[i + 1] == addr and buf[i + 2] == 0
+            # Person data is a legacy frame; this cockpit does not send it, and
+            # the BLE belt is the real heart-rate source. Accept it only at a
+            # frame boundary so a data byte equal to 0x74/0xA2 cannot shift the
+            # parser (the captured stream contains such bytes inside run data).
+            is_person = at_boundary and b in (0xA2, 0x74) and buf[i + 1] == addr
+            if not (is_run or is_person):
+                i += 1
+                at_boundary = False
+                continue
+            if i + self.FRAME_LEN > n:
+                break  # incomplete frame - wait for the rest
+            frame = bytes(buf[i:i + self.FRAME_LEN])
+            if is_run:
+                self._apply_run_data(frame)
+            else:
+                self._apply_person_data(frame)
+            i += self.FRAME_LEN
+            at_boundary = True
+        return i
+
+    def _apply_run_data(self, frame: bytes) -> None:
+        """Extract live ride values from a 19-byte run-data frame.
+
+        ``daumUSB.js`` parses program (+2), power (+5, 5 W steps), rpm (+6),
+        speed (+7) and gear (+16); it derives speed from rpm and never reads
+        the odometer. Decoding captured frames shows the remaining fields are
+        little-endian 16-bit counters:
+
+        ======  ====================================================
+        Offset  Meaning
+        ======  ====================================================
+        +8      odometer, 0.1 km units (only advances while moving)
+        +10     elapsed seconds (cockpit timer, pauses at 0 rpm)
+        +12     pedal revolutions
+        ======  ====================================================
+
+        Reading only the low byte made the odometer wrap every 25.5 km and the
+        timer every 255 s. Offsets +8/+10 were confirmed against
+        speed-integrated moving distance and moving time from a live ride.
+        """
+        program = frame[2]
+        power_raw = frame[5]
+        rpm = frame[6]
+        speed = frame[7]
+        dist_raw = frame[8] | (frame[9] << 8)
+        elapsed = frame[10] | (frame[11] << 8)
+        gear = frame[16]
+        if 0 <= rpm <= 200:
+            self.state.cadence = float(rpm)
+        # The cockpit always transmits at least 25 W, so report 0 W while the
+        # rider is not pedalling (same rule as the reference implementation).
+        if self.state.cadence == 0 or power_raw == 0:
+            self.state.power = 0.0
+        else:
+            self.state.power = float(power_raw) * 5.0
+        if 1 <= gear <= 28:
+            self.state.gear = gear
+        if 0 <= speed <= 150:
+            self.state.speed = float(speed)
+        if 0 <= dist_raw <= 65535:
+            self.state.total_distance = float(dist_raw) / 10.0
+        if 0 <= elapsed <= 65535:
+            self.state.elapsed_time = int(elapsed)
+        self.state.program = program
+        self.state.connected = True
+        self._last_data_time = time.time()
+
+    def _apply_person_data(self, frame: bytes) -> None:
+        """Extract a heart rate from a legacy person-data frame, if present."""
+        if self.ignore_heart_rate:
+            return
+        for off in (6, 5, 7, 8, 9, 4, 3):
+            if off < len(frame):
+                hr = frame[off]
+                if 40 <= hr <= 220:
+                    self.state.heart_rate = int(hr)
+                    return
