@@ -113,6 +113,16 @@
                 <div class="value" id="target">0</div>
                 <div class="unit">Watts (ERG)</div>
             </div>
+            <div class="card">
+                <div class="label">Grade</div>
+                <div class="value" id="grade">—</div>
+                <div class="unit">% incline</div>
+            </div>
+            <div class="card">
+                <div class="label">Sim Power</div>
+                <div class="value" id="simpower">0</div>
+                <div class="unit">Watts (simulated)</div>
+            </div>
         </div>
         
         <div class="section">
@@ -165,8 +175,24 @@
                     <span class="info-value" id="time">0s</span>
                 </div>
                 <div class="info-item">
-                    <span class="info-label">Resistance</span>
+                    <span class="info-label">Resistance Level</span>
                     <span class="info-value" id="resist">0</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Sim Mode</span>
+                    <span class="info-value" id="sim-mode">Off</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Target Resistance</span>
+                    <span class="info-value" id="target-resist">0.0 %</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">HR Source</span>
+                    <span class="info-value" id="hr-source">-</span>
+                </div>
+                <div class="info-item">
+                    <span class="info-label">Ride State</span>
+                    <span class="info-value" id="ride-state">Recording</span>
                 </div>
             </div>
         </div>
@@ -237,6 +263,26 @@
                 document.getElementById('program').textContent = data.program || '-';
                 document.getElementById('addr').textContent = data.cockpit_address !== null ? '0x' + data.cockpit_address.toString(16).padStart(2,'0').toUpperCase() : '-';
                 document.getElementById('resist').textContent = data.resistance_level || 0;
+
+                // Terrain/load values the app sends over FTMS. These matter when
+                // the screen shows the bridge instead of MyWhoosh.
+                const grade = data.target_grade_percent;
+                const gradeEl = document.getElementById('grade');
+                if (grade === null || grade === undefined) {
+                    gradeEl.textContent = '—';
+                    gradeEl.style.color = '#fff';
+                } else {
+                    const g = Number(grade);
+                    gradeEl.textContent = (g > 0 ? '+' : '') + g.toFixed(2);
+                    gradeEl.style.color = g > 0.05 ? '#f97316' : (g < -0.05 ? '#38bdf8' : '#fff');
+                }
+                document.getElementById('simpower').textContent = Math.round(data.sim_watt || 0);
+                document.getElementById('sim-mode').textContent = data.sim_active ? 'Active' : 'Off';
+                document.getElementById('target-resist').textContent =
+                    Number(data.target_resistance_percent || 0).toFixed(1) + ' %';
+                document.getElementById('hr-source').textContent = data.heart_rate_source || '-';
+                document.getElementById('ride-state').textContent =
+                    data.ride_paused ? 'Paused' : 'Recording';
                 
                 const serialDot = document.getElementById('serial-dot');
                 const serialStatus = document.getElementById('serial-status');
