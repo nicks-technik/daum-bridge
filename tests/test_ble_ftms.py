@@ -183,6 +183,23 @@ def test_control_point_simulation_forwards_negative_wind():
     assert bridge.sim_kwargs["wind_mps"] == pytest.approx(-2.5)
 
 
+def test_control_point_set_target_inclination():
+    bridge = FakeBridge()
+    backend = _control_backend(bridge)
+    # Set Target Inclination is sint16 in 0.1 % units.
+    backend._handle_control_point(struct.pack("<Bh", ble_ftms.OP_SET_INCLINATION, -42))
+    assert bridge.grades == [-4.2]
+    assert _response(backend) == bytes([0x80, 0x03, 0x01])
+    assert _status(backend) == bytes([ble_ftms.STATUS_SIMULATION_CHANGED])
+
+
+def test_control_point_inclination_is_clamped():
+    bridge = FakeBridge()
+    backend = _control_backend(bridge)
+    backend._handle_control_point(struct.pack("<Bh", ble_ftms.OP_SET_INCLINATION, 3200))
+    assert bridge.grades == [25.0]
+
+
 def test_control_point_requires_request_control():
     bridge = FakeBridge()
     backend = _control_backend(bridge)
@@ -308,11 +325,48 @@ def test_gatt_setup_exports_ftms_service_and_characteristics():
     indoor = exported[f"{backend._app_path}/service0/char1"]
     assert indoor.uuid == ble_ftms.INDOOR_BIKE_DATA_UUID
 
+    status = exported[f"{backend._app_path}/service0/char2"]
+    assert status.uuid == ble_ftms.FITNESS_MACHINE_STATUS_UUID
+
     control = exported[f"{backend._app_path}/service0/char3"]
     assert control.uuid == ble_ftms.FITNESS_MACHINE_CONTROL_POINT_UUID
     assert control._notify_callback == backend._handle_control_point
 
+    power = exported[f"{backend._app_path}/service0/char4"]
+    assert power.uuid == ble_ftms.SUPPORTED_POWER_RANGE_UUID
+    assert struct.unpack("<hhh", bytes(power.value)) == (10, 800, 1)
+
+    resistance = exported[f"{backend._app_path}/service0/char5"]
+    assert resistance.uuid == ble_ftms.SUPPORTED_RESISTANCE_LEVEL_RANGE_UUID
+    assert struct.unpack("<hhh", bytes(resistance.value)) == (0, 1000, 1)
+
+    # A gradient-capable trainer must expose the inclination range; MyWhoosh
+    # otherwise treats the device as flat and never sends a hill.
+    inclination = exported[f"{backend._app_path}/service0/char6"]
+    assert inclination.uuid == ble_ftms.SUPPORTED_INCLINATION_RANGE_UUID
+    assert struct.unpack("<hhH", bytes(inclination.value)) == (-250, 250, 1)
+
+    speed = exported[f"{backend._app_path}/service0/char7"]
+    assert speed.uuid == ble_ftms.SUPPORTED_SPEED_RANGE_UUID
+    assert struct.unpack("<HHH", bytes(speed.value)) == (0, 6000, 1)
+
     assert ("gatt-register", backend._app_path, {}) in backend._bus.calls
+
+
+def test_gatt_uses_bluetooth_sig_ftms_uuids():
+    # Regression: the Feature characteristic was once served on 0x2AD8 and the
+    # resistance/power ranges (and status) were shifted. MyWhoosh reads the
+    # standard UUIDs, so a wrong map silently removed gradient support: it
+    # pinned the grade to 0 % and never sent a hill.
+    suffix = "-0000-1000-8000-00805f9b34fb"
+    assert ble_ftms.FITNESS_MACHINE_FEATURE_UUID == "00002acc" + suffix
+    assert ble_ftms.INDOOR_BIKE_DATA_UUID == "00002ad2" + suffix
+    assert ble_ftms.SUPPORTED_SPEED_RANGE_UUID == "00002ad4" + suffix
+    assert ble_ftms.SUPPORTED_INCLINATION_RANGE_UUID == "00002ad5" + suffix
+    assert ble_ftms.SUPPORTED_RESISTANCE_LEVEL_RANGE_UUID == "00002ad6" + suffix
+    assert ble_ftms.SUPPORTED_POWER_RANGE_UUID == "00002ad8" + suffix
+    assert ble_ftms.FITNESS_MACHINE_CONTROL_POINT_UUID == "00002ad9" + suffix
+    assert ble_ftms.FITNESS_MACHINE_STATUS_UUID == "00002ada" + suffix
 
 
 def test_gatt_setup_leaves_cccd_to_bluez():

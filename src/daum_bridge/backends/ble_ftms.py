@@ -70,11 +70,13 @@ except Exception as e:
 # FTMS UUIDs (standard)
 FTMS_UUID = '00001826-0000-1000-8000-00805f9b34fb'
 INDOOR_BIKE_DATA_UUID = '00002ad2-0000-1000-8000-00805f9b34fb'
-FITNESS_MACHINE_FEATURE_UUID = '00002ad8-0000-1000-8000-00805f9b34fb'
+FITNESS_MACHINE_FEATURE_UUID = '00002acc-0000-1000-8000-00805f9b34fb'
 FITNESS_MACHINE_CONTROL_POINT_UUID = '00002ad9-0000-1000-8000-00805f9b34fb'
-FITNESS_MACHINE_STATUS_UUID = '00002ad3-0000-1000-8000-00805f9b34fb'
-SUPPORTED_POWER_RANGE_UUID = '00002ad6-0000-1000-8000-00805f9b34fb'
-SUPPORTED_RESISTANCE_LEVEL_RANGE_UUID = '00002ad4-0000-1000-8000-00805f9b34fb'
+FITNESS_MACHINE_STATUS_UUID = '00002ada-0000-1000-8000-00805f9b34fb'
+SUPPORTED_SPEED_RANGE_UUID = '00002ad4-0000-1000-8000-00805f9b34fb'
+SUPPORTED_RESISTANCE_LEVEL_RANGE_UUID = '00002ad6-0000-1000-8000-00805f9b34fb'
+SUPPORTED_INCLINATION_RANGE_UUID = '00002ad5-0000-1000-8000-00805f9b34fb'
+SUPPORTED_POWER_RANGE_UUID = '00002ad8-0000-1000-8000-00805f9b34fb'
 DEVICE_INFORMATION_SERVICE_UUID = '0000180a-0000-1000-8000-00805f9b34fb'
 MANUFACTURER_NAME_UUID = '00002a29-0000-1000-8000-00805f9b34fb'
 MODEL_NUMBER_UUID = '00002a24-0000-1000-8000-00805f9b34fb'
@@ -88,12 +90,20 @@ GATT_CHARACTERISTIC_USER_DESC_UUID = '00002901-0000-1000-8000-00805f9b34fb'
 GATT_CLIENT_CHAR_CFG_UUID = '00002902-0000-1000-8000-00805f9b34fb'
 
 
-# Fitness Machine Features (0x2AD8, first 32-bit field): cadence, total
+# Fitness Machine Features (0x2ACC, first 32-bit field): cadence, total
 # distance, heart rate, elapsed time and power are provided.
+#
+# UUID note: these are the Bluetooth SIG assignments. Getting them wrong is
+# silent but fatal for apps: MyWhoosh reads the Feature characteristic at
+# 0x2ACC and, when it is missing, never learns that this machine supports
+# indoor-bike simulation parameters, so it pins the grade to 0 % forever.
 FEATURE_FLAGS = (1 << 1) | (1 << 2) | (1 << 10) | (1 << 12) | (1 << 14)
-# Target Setting Features (second 32-bit field): resistance, target power and
-# indoor bike simulation parameters (grade) are supported.
-TARGET_FEATURE_FLAGS = (1 << 2) | (1 << 3) | (1 << 13)
+# Target Setting Features (second 32-bit field): inclination, resistance,
+# target power and indoor bike simulation parameters (grade) are supported.
+# The inclination bit is what makes apps treat this as a gradient-capable
+# trainer instead of a power meter; it pairs with the Supported Inclination
+# Range characteristic below (FTMS requires both together).
+TARGET_FEATURE_FLAGS = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 13)
 
 # Indoor Bike Data flags. The order of the fields below follows the bit order,
 # as required by the FTMS specification: instantaneous speed, instantaneous
@@ -106,6 +116,7 @@ CYCLING_POWER_CRANK_FLAG = 0x0020
 # Fitness Machine Control Point opcodes.
 OP_REQUEST_CONTROL = 0x00
 OP_RESET = 0x01
+OP_SET_INCLINATION = 0x03
 OP_SET_RESISTANCE = 0x04
 OP_SET_TARGET_POWER = 0x05
 OP_START_RESUME = 0x07
@@ -603,7 +614,7 @@ class BLEFTMSBackend:
         self._bus.export(cp_path, cp_char)
         self._objects.append(cp_char)
         
-        # Supported Power Range (0x2AD6)
+        # Supported Power Range (0x2AD8), sint16 min/max, uint16 increment (W)
         try:
             spr_path = f'{ftms_service_path}/char4'
             spr_char = Characteristic(spr_path, SUPPORTED_POWER_RANGE_UUID, ['read'], ftms_service_path, bus=self._bus, backend=self)
@@ -613,7 +624,7 @@ class BLEFTMSBackend:
         except Exception as e:
             log.debug(f"SPR setup error: {e}")
         
-        # Supported Resistance Level Range (0x2AD4)
+        # Supported Resistance Level Range (0x2AD6)
         try:
             srl_path = f'{ftms_service_path}/char5'
             srl_char = Characteristic(srl_path, SUPPORTED_RESISTANCE_LEVEL_RANGE_UUID, ['read'], ftms_service_path, bus=self._bus, backend=self)
@@ -622,6 +633,31 @@ class BLEFTMSBackend:
             self._objects.append(srl_char)
         except Exception as e:
             log.debug(f"SRL setup error: {e}")
+
+        # Supported Inclination Range (0x2AD5): min/max (sint16) and increment
+        # (uint16), all in 0.1 % units. This characteristic pairs with the
+        # "inclination target setting" feature bit and tells apps how steep a
+        # grade the trainer can simulate.
+        try:
+            sir_path = f'{ftms_service_path}/char6'
+            sir_char = Characteristic(sir_path, SUPPORTED_INCLINATION_RANGE_UUID, ['read'], ftms_service_path, bus=self._bus, backend=self)
+            sir_char.value = list(struct.pack('<hhH', -250, 250, 1))
+            self._bus.export(sir_path, sir_char)
+            self._objects.append(sir_char)
+        except Exception as e:
+            log.debug(f"SIR setup error: {e}")
+
+        # Supported Speed Range (0x2AD4), uint16 min/max, uint16 increment,
+        # in 0.01 km/h. Optional, but apps (MyWhoosh included) read it while
+        # probing the trainer, so serving a sane range avoids a failed read.
+        try:
+            ssr_path = f'{ftms_service_path}/char7'
+            ssr_char = Characteristic(ssr_path, SUPPORTED_SPEED_RANGE_UUID, ['read'], ftms_service_path, bus=self._bus, backend=self)
+            ssr_char.value = list(struct.pack('<HHH', 0, 6000, 1))
+            self._bus.export(ssr_path, ssr_char)
+            self._objects.append(ssr_char)
+        except Exception as e:
+            log.debug(f"SSR setup error: {e}")
         
         # Heart Rate Service
         ble_cfg = getattr(self.config, "ble", None) or self.config
@@ -724,10 +760,11 @@ class BLEFTMSBackend:
         """Handle a Fitness Machine Control Point write.
 
         Opcodes implemented: Request Control (0x00), Reset (0x01),
-        Set Resistance Level (0x04), Set Target Power (0x05),
-        Start/Resume (0x07), Stop/Pause (0x08) and Set Indoor Bike Simulation
-        Parameters (0x11). Resistance and grade are translated to Daum gears
-        by :class:`~daum_bridge.bridge.DaumBridge`.
+        Set Target Inclination (0x03), Set Resistance Level (0x04),
+        Set Target Power (0x05), Start/Resume (0x07), Stop/Pause (0x08) and
+        Set Indoor Bike Simulation Parameters (0x11). Inclination and grade
+        are translated to a Daum target power by
+        :class:`~daum_bridge.bridge.DaumBridge`.
         """
         try:
             raw = bytes(data or b"")
@@ -762,6 +799,29 @@ class BLEFTMSBackend:
                         pass
                 self._send_cp_response(OP_RESET, CP_SUCCESS)
                 self._send_fitness_machine_status(STATUS_RESET)
+                return
+
+            # Set Target Inclination (0x03), sint16 in 0.1 %
+            if op_code == OP_SET_INCLINATION:
+                if not self._require_control(op_code):
+                    return
+                if len(raw) < 3:
+                    self._send_cp_response(op_code, CP_INVALID_PARAMETER, 0x01)
+                    return
+                (raw_inclination,) = struct.unpack_from('<h', raw, 1)
+                grade = max(-25.0, min(25.0, raw_inclination / 10.0))
+                if not hasattr(self.bridge, "set_grade_percent"):
+                    self._send_cp_response(op_code, CP_NOT_SUPPORTED)
+                    return
+                log.info("FTMS set inclination: %.2f %%", grade)
+                try:
+                    self.bridge.set_grade_percent(grade)
+                except Exception as e:
+                    log.warning("Error setting inclination: %s", e)
+                    self._send_cp_response(op_code, CP_OPERATION_FAILED)
+                    return
+                self._send_cp_response(op_code, CP_SUCCESS)
+                self._send_fitness_machine_status(STATUS_SIMULATION_CHANGED)
                 return
 
             # Start or Resume (0x07)
