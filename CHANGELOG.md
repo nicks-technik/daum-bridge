@@ -3,6 +3,36 @@
 All notable changes to this project are documented here.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-23
+
+### Added
+- FTMS gradient support: the bridge now serves the standard Bluetooth SIG
+  characteristic UUIDs, exposes Supported Inclination Range (0x2AD5) and
+  Supported Speed Range (0x2AD4), and handles the Set Target Inclination
+  control point opcode (0x03). Apps such as MyWhoosh now recognise the
+  trainer as gradient-capable instead of pinning the grade to 0 %.
+- The web dashboard shows the requested grade, simulated target power,
+  simulation mode, target resistance, heart-rate source and whether the
+  current ride is recording or paused.
+- ``scripts/daum.sh`` local launcher helper for manual starts outside systemd.
+
+### Fixed
+- Serial framing and data decoding: responses are framed by their fixed
+  19-byte length with header resync, and odometer (+8), elapsed seconds (+10)
+  and pedal revolutions (+12) are decoded as little-endian 16-bit counters
+  instead of low bytes. This removes the phantom 64 km/h / 800 W readings
+  caused by buffer desynchronisation and the distance/timer wraparound at
+  25.5 km and 255 s. The receive buffer is now owned only by ``parse()`` and
+  bounded against runaway growth.
+- Simulated free-ride power now smooths the cockpit's integer speed and
+  slew-limits each update to 50 W, so a single bad frame cannot slam the
+  brake between idle and several hundred watts.
+- Ride summaries report ``work_kj`` in kilojoules (converted from the
+  internal watt-hour accumulator) and integrate distance from the reported
+  speed instead of the coarse cockpit odometer.
+- The systemd installer no longer defaults to the nonexistent ``pi`` user and
+  group, and allows ``AF_INET``/``AF_INET6`` so the web UI can bind its port.
+
 ## [0.5.1] - 2026-11-12
 
 ### Fixed
